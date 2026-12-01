@@ -64,7 +64,19 @@ $ExcludeDirs = @(
     # lettura-locale\backup tiene copie datate di corpus.sqlite che non si rigenerano.
     # Aggiunto il 2026-10-28: la guardia chiedeva 56,0 GB su 53,8 liberi su J:.
     'E:\harmony-book\_notes\99-cache\lettura-diretta',
-    'E:\harmony-book\_notes\99-cache\doc-ingest'
+    'E:\harmony-book\_notes\99-cache\doc-ingest',
+    # Cache di conversione del modello doc-ingest (testi estratti da PDF e documenti):
+    # il README del modello la dichiara "cache generata dallo script, locale, ignorata"
+    # e tools/doc-ingest.py o converti-fonti.py la ricreano dalle fonti. Per nome, a ogni
+    # profondita': nello snapshot del 2026-11-30 erano 4.646 file / 677 MB, quasi tutti in
+    # diy-2way-monitors-home. Aggiunto il 2026-12-01.
+    '.tmp-doc-cache',
+    # Archivio completo delle righe d'incontro generato da tools/pkhex-eventi-switch
+    # (docs\22-strumenti.md, "dotnet run ... lotto-eventi-switch-completo"): 29.450 file
+    # .pk8/.pk9 per appena 22 MB logici, che su exFAT con cluster da 128 KB diventano
+    # ~3,6 GB. Il set scelto per la collezione (lotto-eventi-switch-scelta, 701 file)
+    # resta incluso. Percorso ASSOLUTO. Aggiunto il 2026-12-01.
+    'E:\retrogame-mod-pok-dev\_notes\lotti\lotto-eventi-switch-completo'
     # '.git'   # NON escludere: verifica del 2026-10-16 su 41 repo di E:\ -> 'my-wedding-day'
     #          # ha 16 commit non pushati e 'serp.systems-full-early_mvp' non ha alcun
     #          # remoto, quindi la sua storia esiste solo qui. Escludere .git li
