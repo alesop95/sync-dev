@@ -15,10 +15,12 @@ $ExpectedDriveLetter = 'J'              # lettera che il disco DEVE avere
 $ExpectedDiskModel   = '*Samsung*T7*'   # confronto -like sul nome del disco (FriendlyName)
 $ExpectedDiskSerial  = ''               # serial reale in config.local.ps1 (non versionato); '' = non controllato
 
-# Giorni di registro eventi in cui cercare le rimozioni a sorpresa del disco di
-# backup (Kernel-PnP 1010) quando il volume risulta da riparare. Serve solo a
-# spiegare il blocco nel messaggio, non decide nulla.
-$SurpriseRemovalLookbackDays = 7
+# Giorni di registro eventi in cui cercare le rimozioni a sorpresa (Kernel-PnP
+# 1010) e i reset di I/O (disk/153) del disco di backup quando il volume
+# risulta da riparare. Serve solo a spiegare il blocco nel messaggio, non
+# decide nulla. 30 e non 7: un volume sporco resta tale finche' non lo si
+# ripara, e a novembre i blocchi si sono trascinati per piu' di una settimana.
+$SurpriseRemovalLookbackDays = 30
 
 # Radice degli snapshot sul disco di backup
 $BackupRoot = ($ExpectedDriveLetter + ':\backup-sviluppo')

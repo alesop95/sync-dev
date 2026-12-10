@@ -135,6 +135,29 @@ function Get-BackupVolumeInfo {
 # fermato su "Full Repair Needed". Da novembre era gia' successo altre cinque
 # volte, ma ogni volta la causa andava ricostruita a mano dal registro eventi.
 
+function Get-VolumeDiagnosticStart {
+    # Da quando ha senso cercare la causa di un volume da riparare: gli ultimi
+    # $SurpriseRemovalLookbackDays giorni, ma non prima dell'ultimo snapshot
+    # riuscito, perche' a quell'ora il volume era sano (la guardia lo ha
+    # verificato) e un evento precedente non puo' spiegare il danno attuale.
+    # 2026-12-10: senza questo il messaggio citava le rimozioni del 24/11,
+    # seguite da una riparazione e da una settimana di backup riusciti.
+    $days = if ($SurpriseRemovalLookbackDays -gt 0) { [int]$SurpriseRemovalLookbackDays } else { 7 }
+    $start = (Get-Date).AddDays(-$days)
+    try {
+        $history = Join-Path (Join-Path $BackupRoot '_logs') 'storico-snapshot.txt'
+        if (Test-Path -LiteralPath $history -ErrorAction SilentlyContinue) {
+            $ok = @(Get-Content -LiteralPath $history -Encoding UTF8 -ErrorAction Stop |
+                    Where-Object { $_ -match '^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*\|.*\|\s*OK\s*\|' })
+            if ($ok.Count -gt 0 -and $ok[-1] -match '^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})') {
+                $last = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
+                if ($last -gt $start) { $start = $last }
+            }
+        }
+    } catch {}
+    return $start
+}
+
 function Get-BackupDiskUsbIds {
     # ID di istanza USB (il dispositivo padre) dei dischi presenti il cui nome
     # PnP corrisponde a $ExpectedDiskModel. E' l'ID che compare nei dati
@@ -155,16 +178,15 @@ function Get-BackupDiskUsbIds {
 
 function Get-BackupSurpriseRemovals {
     # Istanti (dal piu' vecchio) in cui il disco di backup e' stato staccato
-    # senza rimozione sicura negli ultimi $SurpriseRemovalLookbackDays giorni.
+    # senza rimozione sicura da Get-VolumeDiagnosticStart in poi.
     # Legge solo il registro eventi e non fallisce mai. I test la sostituiscono.
-    $days = if ($SurpriseRemovalLookbackDays -gt 0) { [int]$SurpriseRemovalLookbackDays } else { 7 }
     try {
         $usbIds = @(Get-BackupDiskUsbIds)
         if ($usbIds.Count -eq 0) { return @() }
         $events = @(Get-WinEvent -ErrorAction Stop -MaxEvents 500 -FilterHashtable @{
             LogName   = 'Microsoft-Windows-Kernel-PnP/Device Management'
             Id        = 1010
-            StartTime = (Get-Date).AddDays(-$days)
+            StartTime = (Get-VolumeDiagnosticStart)
         })
         # Properties[0] e' l'ID dell'istanza rimossa: dai dati, non dal testo
         # tradotto. Il confronto e' esatto e senza distinzione di maiuscole.
@@ -180,13 +202,98 @@ function Get-SurpriseRemovalHint {
     # periodo non risultano rimozioni a sorpresa del disco di backup.
     $removals = @(Get-BackupSurpriseRemovals)
     if ($removals.Count -eq 0) { return '' }
-    $days = if ($SurpriseRemovalLookbackDays -gt 0) { [int]$SurpriseRemovalLookbackDays } else { 7 }
+    $since = (Get-VolumeDiagnosticStart).ToString('dd/MM/yyyy HH:mm')
     $last = ([datetime]$removals[-1]).ToString('dd/MM/yyyy HH:mm')
-    return (" Probabile causa: negli ultimi $days giorni il disco di backup e' stato staccato senza rimozione sicura " +
+    return (" Probabile causa: dal $since il disco di backup e' stato staccato senza rimozione sicura " +
             "$($removals.Count) volte (eventi Kernel-PnP 1010), l'ultima il $last; un volume exFAT staccato mentre e' montato " +
-            "resta segnato come da riparare. Ripara con 'chkdsk ${ExpectedDriveLetter}: /f' da un prompt amministratore. " +
+            "resta segnato come da riparare. " +
             "D'ora in poi stacca il disco solo dopo la rimozione sicura: se Windows la rifiuta perche' il disco e' in uso, " +
             "chiudi le finestre di Esplora aperte su ${ExpectedDriveLetter}: e riprova.")
+}
+
+# ===== Reset del collegamento USB del disco di backup ================
+
+# Non serve staccare il cavo per sporcare un volume exFAT: basta che il
+# collegamento USB si resetti durante una scrittura.
+#
+# 2026-12-09 09:09:23: UASPStor 129 ("emessa reimpostazione a dispositivo") e
+# 31 disk/153 (I/O ripetuto) sul disco del T7, nessun Kernel-PnP 1010. Il
+# volume e' rimasto "Full Repair Needed" e i backup del 9 e del 10 si sono
+# fermati con un motivo che non diceva ne' la causa ne' come ripararlo,
+# perche' la diagnostica guardava solo le rimozioni a sorpresa.
+
+function Get-BackupDiskNumber {
+    # Numero attuale del disco che ospita la lettera di backup, o $null.
+    # Non fallisce mai: e' diagnostica.
+    try {
+        $n = @(Invoke-StorageQuery -Description "numero del disco di ${ExpectedDriveLetter}:" -ArgumentList $ExpectedDriveLetter -Query {
+            param($l)
+            [string](Get-Partition -DriveLetter $l -ErrorAction Stop | Select-Object -First 1).DiskNumber
+        })
+        if ($n.Count -eq 1 -and $n[0] -match '^\d+$') { return [string]$n[0] }
+    } catch {}
+    return $null
+}
+
+function Get-BackupDiskIoResets {
+    # Istanti (dal piu' vecchio) degli eventi disk/153 sul disco di backup da
+    # Get-VolumeDiagnosticStart in poi. Il numero del disco e' quello
+    # di OGGI: Windows lo riassegna ai ricollegamenti, quindi un evento vecchio
+    # puo' riferirsi a un altro disco con lo stesso numero. Per questo la frase
+    # che ne deriva parla di "probabile causa", mai di certezza.
+    # Legge solo il registro eventi e non fallisce mai. I test la sostituiscono.
+    try {
+        $disk = Get-BackupDiskNumber
+        if ($null -eq $disk) { return @() }
+        $events = @(Get-WinEvent -ErrorAction Stop -MaxEvents 2000 -FilterHashtable @{
+            LogName = 'System'; ProviderName = 'disk'; Id = 153
+            StartTime = (Get-VolumeDiagnosticStart)
+        })
+        # Properties[2] e' il numero del disco, come in Get-StorageRetrySuspects.
+        return @($events |
+                 Where-Object { [string]$_.Properties[2].Value -eq $disk } |
+                 ForEach-Object { $_.TimeCreated } |
+                 Sort-Object)
+    } catch { return @() }
+}
+
+function Get-BackupDiskIoResetHint {
+    # Frase da accodare al motivo del blocco per volume non sano; '' se nel
+    # periodo Windows non ha ripetuto I/O sul disco di backup.
+    $resets = @(Get-BackupDiskIoResets)
+    if ($resets.Count -eq 0) { return '' }
+    $since = (Get-VolumeDiagnosticStart).ToString('dd/MM/yyyy HH:mm')
+    $last = ([datetime]$resets[-1]).ToString('dd/MM/yyyy HH:mm')
+    return (" Probabile causa: dal $since Windows ha dovuto ripetere $($resets.Count) operazioni di I/O " +
+            "sul disco di backup (eventi disk/153), l'ultima il ${last}: il collegamento USB si e' interrotto durante una " +
+            "scrittura e il volume exFAT e' rimasto segnato come da riparare. Se si ripete, cambia cavo o porta USB ed " +
+            "evita hub e prolunghe.")
+}
+
+function Get-BackupVolumeRepairHint {
+    # Parte fissa del motivo: come si ripara, sempre presente anche quando la
+    # causa non si trova. Un blocco senza istruzioni resta un blocco per giorni.
+    return (" Ripara con 'chkdsk ${ExpectedDriveLetter}: /f /x' da un prompt amministratore, oppure rispondi Si' " +
+            "quando il pop-up del backup propone la riparazione, poi rilancia il backup.")
+}
+
+function Repair-BackupVolume {
+    # Lancia chkdsk /f /x sul volume di backup in una console elevata (UAC) e
+    # aspetta che finisca, poi rilegge lo stato. /x smonta il volume prima di
+    # ripararlo: senza, un handle aperto da Esplora farebbe rimandare chkdsk.
+    # Restituisce l'esito di Test-BackupVolume dopo il tentativo; un UAC
+    # rifiutato non e' un errore del programma e torna come Status invariato.
+    $letter = "${ExpectedDriveLetter}:"
+    try {
+        $p = Start-Process -FilePath 'cmd.exe' -Verb RunAs -Wait -PassThru -ErrorAction Stop `
+             -ArgumentList "/c title Riparazione $letter & chkdsk $letter /f /x & echo. & pause"
+        $null = $p
+    } catch {
+        $r = Test-BackupVolume
+        $r.Reason = "Riparazione non avviata ($($_.Exception.Message)). " + $r.Reason
+        return $r
+    }
+    return (Test-BackupVolume)
 }
 
 # ===== Guardie sul volume ===========================================
@@ -205,8 +312,10 @@ function Test-BackupVolume {
         if ($health -ne 'Healthy' -or $operations.Count -eq 0 -or
             @($operations | Where-Object { $_ -ne 'OK' }).Count -gt 0) {
             $result.Status = 'UNHEALTHY'
-            $result.Reason = "Volume ${ExpectedDriveLetter}: ($($volume.FileSystemType)) non sano: $health / $($operations -join ', '). Copia e pulizia bloccate. Controlla e ripara il volume prima di rilanciare." +
-                             (Get-SurpriseRemovalHint)
+            $result.Reason = "Volume ${ExpectedDriveLetter}: ($($volume.FileSystemType)) non sano: $health / $($operations -join ', '). Copia e pulizia bloccate: non e' stato scritto nulla." +
+                             (Get-BackupVolumeRepairHint) +
+                             (Get-SurpriseRemovalHint) +
+                             (Get-BackupDiskIoResetHint)
             return $result
         }
         $result.Ok = $true

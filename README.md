@@ -334,6 +334,8 @@ Prima di ogni scrittura sul disco di backup, `Get-Volume` deve restituire
 o se il controllo non riesce, l'engine si ferma con codice 104 e lascia il
 dettaglio in `_logs\BACKUP-ERRORE.txt` accanto agli script, sul disco locale.
 Il controllo viene ripetuto dopo il conteggio e prima di ogni cancellazione.
+Se il volume e' da riparare, il pop-up mostra la probabile causa e offre di
+lanciare la riparazione (sezione 13, "Corruzione o espulsione negata").
 
 ### Tetto di tempo sulle interrogazioni dei dischi (codice 108)
 
@@ -838,7 +840,7 @@ alimentazione e dispositivo, oltre alla procedura di espulsione.
 Dal 2026-11-25 il messaggio del blocco per volume da riparare (codice 104)
 riporta da solo la causa piu' frequente: conta le rimozioni a sorpresa del disco
 di backup (evento `Kernel-PnP/Device Management` 1010) negli ultimi
-`$SurpriseRemovalLookbackDays` giorni (predefinito 7), cita l'ultima e ricorda
+`$SurpriseRemovalLookbackDays` giorni (predefinito 7, dal 2026-12-10 30), cita l'ultima e ricorda
 come ripararlo. Il disco si riconosce dal suo dispositivo USB padre, cercato tra
 i dischi presenti il cui nome corrisponde a `$ExpectedDiskModel`. Se non trova
 rimozioni, il messaggio resta quello di prima. E' solo diagnostica: non cambia
@@ -846,6 +848,37 @@ la decisione di bloccare. Il caso che l'ha motivata e' quello del 24 novembre:
 due espulsioni rifiutate perche' `dllhost.exe` (il COM Surrogate di Esplora)
 teneva aperto J:, poi il cavo staccato comunque, e il backup del giorno dopo
 fermo su `Full Repair Needed`.
+
+Dal 2026-12-10 il blocco per volume da riparare e' sempre azionabile:
+
+- **Il comando di riparazione c'e' sempre.** Prima la frase con `chkdsk` stava
+  solo dentro la diagnosi delle rimozioni a sorpresa: senza rimozioni il motivo
+  diceva soltanto "controlla e ripara", e i backup sono rimasti fermi dal 9 al
+  10 dicembre senza istruzioni.
+- **Si riconosce anche il reset del collegamento USB.** Il 9/12 alle 09:09 il
+  T7 si e' sporcato senza nessun 1010: `UASPStor` 129 (reimpostazione del
+  dispositivo) e 31 eventi `disk` 153 (I/O ripetuto) sul disco di backup.
+  `Get-BackupDiskIoResets` conta i `disk` 153 sul numero ATTUALE del disco di
+  `J:`; dato che Windows riassegna i numeri ai ricollegamenti, la frase dice
+  "probabile causa".
+- **La causa si cerca solo dopo l'ultimo snapshot riuscito**
+  (`Get-VolumeDiagnosticStart`): a quell'ora la guardia aveva trovato il volume
+  sano, quindi un evento precedente non puo' spiegare il danno. La finestra non
+  supera comunque `$SurpriseRemovalLookbackDays` giorni, ora 30.
+- **Il pop-up offre la riparazione.** Con codice 104, `Backup-Conferma.ps1`
+  rilegge lo stato del volume e ne mostra il motivo. Se il volume e' da riparare
+  chiede "Avvio ora la riparazione?": con Si' lancia `chkdsk J: /f /x` in una
+  console amministratore (conferma UAC; `/x` smonta il volume, quindi prima
+  vanno chiuse le finestre aperte su J:), poi ricontrolla e propone di
+  rilanciare il backup. La riparazione si propone una sola volta per giro. Se
+  il volume non e' verificabile (provider o query in errore) chkdsk non serve
+  e il pop-up mostra solo il motivo.
+
+Da riga di comando, senza pop-up:
+
+```powershell
+. .\Config-sync-dev.ps1; (Repair-BackupVolume).Reason   # '' = volume tornato sano
+```
 
 Quando la rimozione sicura viene rifiutata, lo strumento per capire chi tiene il
 disco sta nel progetto `windows-status`: `scripts\Espelli-Supporto.ps1`, voci

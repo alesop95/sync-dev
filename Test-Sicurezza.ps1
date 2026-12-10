@@ -67,14 +67,56 @@ try {
     Assert-True (-not $dirty.Ok -and $dirty.Status -eq 'UNHEALTHY') 'Volume da riparare con rimozioni a sorpresa: resta bloccato'
     Assert-True ($dirty.Reason -match '2 volte' -and $dirty.Reason -match '24/11/2026 17:52' -and $dirty.Reason -match 'chkdsk') `
         'Volume da riparare: il messaggio conta le rimozioni a sorpresa e cita l''ultima'
+    # --- Reset del collegamento USB durante una scrittura (2026-12-10) ---
+    # Il 9/12 il T7 si e' sporcato senza nessun 1010: UASPStor 129 e 31
+    # disk/153 sul disco di backup. Il motivo non conteneva ne' causa ne'
+    # comando di riparazione, e il backup e' rimasto bloccato senza istruzioni.
+    Assert-True (@(Get-BackupDiskIoResets) -isnot [System.Exception]) `
+        'Diagnostica dei reset di I/O sul disco di backup: non fallisce mai'
+    function Get-BackupDiskIoResets { $script:mockIoResets }
+    $mockIoResets = @()
     $mockRemovals = @()
-    Assert-True ((Test-BackupVolume).Reason -notmatch 'rimozione sicura') `
-        'Volume da riparare senza rimozioni a sorpresa: nessuna causa inventata'
+    $bare = Test-BackupVolume
+    Assert-True ($bare.Reason -notmatch 'rimozione sicura' -and $bare.Reason -notmatch 'Probabile causa') `
+        'Volume da riparare senza rimozioni ne'' reset: nessuna causa inventata'
+    Assert-True ($bare.Reason -match 'chkdsk') `
+        'Volume da riparare senza causa nota: il motivo dice comunque come ripararlo'
+    $mockIoResets = @([datetime]'2026-12-09 09:09:23', [datetime]'2026-12-09 09:09:23', [datetime]'2026-12-09 09:09:23')
+    $reset = Test-BackupVolume
+    Assert-True (-not $reset.Ok -and $reset.Status -eq 'UNHEALTHY') 'Volume da riparare con reset di I/O: resta bloccato'
+    Assert-True ($reset.Reason -match '3 operazioni' -and $reset.Reason -match '09/12/2026 09:09' -and $reset.Reason -match 'chkdsk') `
+        'Volume da riparare: il messaggio conta i reset di I/O e cita l''ultimo'
+    $mockIoResets = @()
+
+    # La causa si cerca solo dopo l'ultimo snapshot riuscito: prima il volume era sano.
+    $savedRoot = $BackupRoot
+    $BackupRoot = Join-Path $testRoot 'diagnostica'
+    $SurpriseRemovalLookbackDays = 30
+    $noHistory = Get-VolumeDiagnosticStart
+    Assert-True ([math]::Abs(((Get-Date).AddDays(-30) - $noHistory).TotalMinutes) -lt 5) `
+        'Finestra della diagnostica: senza storico vale il periodo configurato'
+    New-Item -ItemType Directory -Path (Join-Path $BackupRoot '_logs') -Force | Out-Null
+    $recentOk = (Get-Date).AddDays(-3).ToString('yyyy-MM-dd HH:mm:ss')
+    $recentKo = (Get-Date).AddDays(-1).ToString('yyyy-MM-dd HH:mm:ss')
+    Set-Content -LiteralPath (Join-Path $BackupRoot '_logs\storico-snapshot.txt') -Encoding UTF8 -Value @(
+        '2020-01-01 10:00:00 | 2020-01-01\10-00-00 | OK | 10 file | 1 MB',
+        "$recentOk | x | OK | 10 file | 1 MB",
+        "$recentKo | y | ERRORE 2 | 10 file | 1 MB")
+    Assert-True ((Get-VolumeDiagnosticStart).ToString('yyyy-MM-dd HH:mm:ss') -eq $recentOk) `
+        'Finestra della diagnostica: parte dall''ultimo snapshot OK, non da uno fallito'
+    $SurpriseRemovalLookbackDays = 2
+    Assert-True ((Get-VolumeDiagnosticStart) -gt (Get-Date).AddDays(-2.1) -and (Get-VolumeDiagnosticStart) -lt (Get-Date).AddDays(-1.9)) `
+        'Finestra della diagnostica: uno snapshot piu'' vecchio del periodo non la allarga'
+    Remove-Variable SurpriseRemovalLookbackDays
+    $BackupRoot = $savedRoot
+
     $mockVolumes[0].HealthStatus = 'Healthy'
     $mockVolumes[0].OperationalStatus = @('OK')
     $mockRemovals = @([datetime]'2026-11-24 17:52:58')
-    Assert-True ((Test-BackupVolume).Reason -eq '') 'Volume sano: le rimozioni a sorpresa non aggiungono nulla'
+    $mockIoResets = @([datetime]'2026-12-09 09:09:23')
+    Assert-True ((Test-BackupVolume).Reason -eq '') 'Volume sano: rimozioni e reset non aggiungono nulla'
     $mockRemovals = @()
+    $mockIoResets = @()
 
     # --- Tetto di tempo sulle interrogazioni dei dischi (2026-10-23) ---
     # Senza questo, un disco guasto qualunque della macchina ferma il backup
